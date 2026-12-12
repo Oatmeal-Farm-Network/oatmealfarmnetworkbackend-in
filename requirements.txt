@@ -131,7 +131,6 @@ ftfy>=6.0
 # Security / Authentication
 # =========================================================
 
-python-jose>=3.5.0
 bcrypt>=4.0.0
 
 
@@ -141,3 +140,4 @@ bcrypt>=4.0.0
 
 pytest>=8.0.0
 pytest-asyncio>=0.23.0
+PyJWT>=2.15.1
