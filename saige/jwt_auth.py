@@ -10,15 +10,13 @@ load_dotenv()
 _bearer = HTTPBearer(auto_error=False)
 _bearer_optional = HTTPBearer(auto_error=False)
 
-# Must match the main OFN backend SECRET_KEY (auth.py). Treat blank env as unset.
+# Must match the main OFN backend SECRET_KEY (auth.py). Never fall back to a placeholder.
+_PLACEHOLDER_SECRETS = frozenset({
+    "change-me-in-production", "changeme", "placeholder", "secret", "password",
+    "your-secret-key", "your_secret_key", "test", "demo", "fake",
+})
 _SECRET_RAW = (os.getenv("SECRET_KEY") or "").strip()
-if _SECRET_RAW:
-    SECRET_KEY = _SECRET_RAW
-elif os.getenv("GOOGLE_CLOUD_PROJECT"):
-    # Production must have SECRET_KEY set — never fall back to a dev default.
-    SECRET_KEY = ""
-else:
-    SECRET_KEY = "change-me-in-production"
+SECRET_KEY = "" if (not _SECRET_RAW or _SECRET_RAW.casefold() in _PLACEHOLDER_SECRETS) else _SECRET_RAW
 ALGORITHM = "HS256"
 
 
@@ -34,12 +32,14 @@ def get_current_user(
         raise HTTPException(status_code=500, detail="Auth not configured.")
     try:
         payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
-        people_id = payload.get("sub")
-        if people_id is None:
-            raise HTTPException(status_code=401, detail="Token missing PeopleID.")
-        return str(people_id)
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token.")
+    if payload.get("type"):
+        raise HTTPException(status_code=401, detail="Invalid or expired token.")
+    people_id = payload.get("sub")
+    if people_id is None:
+        raise HTTPException(status_code=401, detail="Token missing PeopleID.")
+    return str(people_id)
 
 
 def get_current_user_optional(
@@ -57,7 +57,9 @@ def get_current_user_optional(
             algorithms=[ALGORITHM],
             options={"verify_sub": False},
         )
-        people_id = payload.get("sub")
-        return str(people_id) if people_id else None
     except JWTError:
         return None
+    if payload.get("type"):
+        return None
+    people_id = payload.get("sub")
+    return str(people_id) if people_id else None

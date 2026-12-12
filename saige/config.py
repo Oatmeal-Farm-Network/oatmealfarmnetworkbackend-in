@@ -223,13 +223,12 @@ def get_redis_display_target() -> str:
 # AUTHENTICATION
 # ============================================================================
 
+_JWT_PLACEHOLDERS = frozenset({
+    "change-me-in-production", "changeme", "placeholder", "secret", "password",
+    "your-secret-key", "your_secret_key", "test", "demo", "fake",
+})
 _JWT_SECRET_RAW = (os.getenv("SECRET_KEY") or "").strip()
-if _JWT_SECRET_RAW:
-    JWT_SECRET = _JWT_SECRET_RAW
-elif GCP_PROJECT:
-    JWT_SECRET = ""
-else:
-    JWT_SECRET = "change-me-in-production"
+JWT_SECRET = "" if (not _JWT_SECRET_RAW or _JWT_SECRET_RAW.casefold() in _JWT_PLACEHOLDERS) else _JWT_SECRET_RAW
 JWT_ALGORITHM = "HS256"
 
 # ============================================================================

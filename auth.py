@@ -14,17 +14,27 @@ from dotenv import load_dotenv
 # Load .env before reading env vars so SECRET_KEY is always the real key
 load_dotenv()
 
-_secret = (os.getenv("SECRET_KEY") or "").strip()
-if not _secret:
-    if os.getenv("K_SERVICE") or os.getenv("GOOGLE_CLOUD_PROJECT"):
-        raise RuntimeError("SECRET_KEY must be set in Cloud Run / production")
-    _secret = "change-me-in-production"
-SECRET_KEY = _secret
+_PLACEHOLDER_SECRETS = frozenset({
+    "change-me-in-production", "changeme", "placeholder", "secret", "password",
+    "your-secret-key", "your_secret_key", "test", "demo", "fake",
+})
+
+SECRET_KEY = (os.getenv("SECRET_KEY") or "").strip()
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 days
+# Default 24h (was 30 days). Override with ACCESS_TOKEN_EXPIRE_MINUTES.
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 24)))
 PASSWORD_RESET_EXPIRE_MINUTES = 60  # 1 hour
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+
+
+def _signing_secret() -> str:
+    if not SECRET_KEY or SECRET_KEY.casefold() in _PLACEHOLDER_SECRETS:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Auth not configured.",
+        )
+    return SECRET_KEY
 
 
 def hash_password(password: str) -> str:
@@ -34,10 +44,12 @@ def hash_password(password: str) -> str:
 def verify_password(plain: str, hashed: str) -> bool:
     if not hashed:
         return False
-    # Legacy: accounts created before bcrypt was introduced have plaintext passwords.
-    # Bcrypt hashes start with $2a$ / $2b$ / $2y$. Anything else → compare as plaintext.
+    # Bcrypt hashes start with $2a$ / $2b$ / $2y$. Legacy plaintext rows are refused
+    # unless ALLOW_LEGACY_PLAINTEXT_PASSWORDS is explicitly enabled for migration.
     if not hashed.startswith("$2"):
-        return plain == hashed
+        if os.getenv("ALLOW_LEGACY_PLAINTEXT_PASSWORDS", "").strip().lower() in {"1", "true", "yes", "on"}:
+            return plain == hashed
+        return False
     try:
         return _bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
     except Exception:
@@ -48,7 +60,7 @@ def create_password_reset_token(people_id: int) -> str:
     expire = datetime.now(timezone.utc) + timedelta(minutes=PASSWORD_RESET_EXPIRE_MINUTES)
     return jwt.encode(
         {"sub": str(people_id), "type": "pwd_reset", "exp": expire},
-        SECRET_KEY,
+        _signing_secret(),
         algorithm=ALGORITHM,
     )
 
@@ -56,7 +68,7 @@ def create_password_reset_token(people_id: int) -> str:
 def verify_password_reset_token(token: str) -> int:
     """Decode a password-reset JWT and return the PeopleID, or raise 400."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, _signing_secret(), algorithms=[ALGORITHM])
         if payload.get("type") != "pwd_reset":
             raise ValueError("wrong token type")
         return int(payload["sub"])
@@ -68,7 +80,7 @@ def create_access_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.now(timezone.utc) + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, _signing_secret(), algorithm=ALGORITHM)
 
 def get_current_user(
     request: Request,
@@ -84,7 +96,9 @@ def get_current_user(
     if not raw:
         raise credentials_exception
     try:
-        payload = jwt.decode(raw, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(raw, _signing_secret(), algorithms=[ALGORITHM])
+        if payload.get("type"):
+            raise credentials_exception
         sub = payload.get("sub")
         if sub is None:
             raise credentials_exception
