@@ -378,11 +378,14 @@ async def subscription_webhook(request: Request):
     import stripe
     stripe.api_key = cfg.get("StripeSecretKey") or ""
     secret = cfg.get("PlatformSubscriptionWebhookSecret") or cfg.get("StripeWebhookSecret") or ""
+    if not secret:
+        return {"received": True, "skipped": "no webhook secret configured"}
 
     payload = await request.body()
     sig = request.headers.get("stripe-signature", "")
     try:
-        event = stripe.Webhook.construct_event(payload, sig, secret) if secret else json.loads(payload)
+        stripe.Webhook.construct_event(payload, sig, secret)
+        event = json.loads(payload)
     except (ValueError, stripe.error.SignatureVerificationError):
         raise HTTPException(400, "Invalid webhook signature")
 
